@@ -1,0 +1,968 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no">
+<title>Stickman on Shelves Mobile</title>
+<style>
+html, body{
+margin:0;
+width:100%;
+height:100%;
+overflow:hidden;
+background:#b99b7a;
+font-family:Arial,sans-serif;
+touch-action:none;
+}
+
+body{
+position:relative;
+overscroll-behavior:none;
+}
+
+canvas{
+display:block;
+width:100vw;
+height:100vh;
+background:#d8c3aa;
+cursor:default;
+touch-action:none;
+}
+
+.mobile-controls{
+position:fixed;
+left:0;
+right:0;
+bottom:0;
+display:flex;
+justify-content:space-between;
+align-items:flex-end;
+padding:calc(12px + env(safe-area-inset-bottom)) 12px 12px;
+z-index:20;
+pointer-events:none;
+}
+
+.control-group{
+display:flex;
+gap:10px;
+pointer-events:auto;
+}
+
+.ctrl-btn{
+width:64px;
+height:64px;
+border:none;
+border-radius:18px;
+background:rgba(45,30,18,0.82);
+color:#fff;
+font-size:26px;
+font-weight:bold;
+display:flex;
+align-items:center;
+justify-content:center;
+box-shadow:0 4px 14px rgba(0,0,0,0.22);
+touch-action:none;
+user-select:none;
+-webkit-user-select:none;
+-webkit-tap-highlight-color:transparent;
+}
+
+.ctrl-btn:active{
+transform:scale(0.96);
+background:rgba(45,30,18,0.95);
+}
+
+.ctrl-btn.wide{
+width:72px;
+}
+
+@media (min-width: 900px){
+.mobile-controls{
+display:none;
+}
+}
+
+@media (max-width: 480px){
+.ctrl-btn{
+width:58px;
+height:58px;
+font-size:22px;
+border-radius:16px;
+}
+.ctrl-btn.wide{
+width:64px;
+}
+.mobile-controls{
+padding:calc(10px + env(safe-area-inset-bottom)) 10px 10px;
+}
+.control-group{
+gap:8px;
+}
+}
+</style>
+</head>
+<body>
+
+<canvas id="game"></canvas>
+
+<div class="mobile-controls">
+  <div class="control-group">
+    <button class="ctrl-btn" id="btnLeft" aria-label="Влево">◀</button>
+    <button class="ctrl-btn" id="btnRight" aria-label="Вправо">▶</button>
+  </div>
+
+  <div class="control-group">
+    <button class="ctrl-btn wide" id="btnJump" aria-label="Прыжок">⤒</button>
+    <button class="ctrl-btn wide" id="btnShoot" aria-label="Выстрел">●</button>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+
+let worldWidth = 1400;
+let worldHeight = 800;
+
+const isTouchDevice = window.matchMedia("(hover: none) and (pointer: coarse)").matches;
+
+function resizeCanvas(){
+canvas.width = window.innerWidth;
+canvas.height = window.innerHeight;
+worldWidth = canvas.width;
+worldHeight = canvas.height;
+}
+resizeCanvas();
+
+const gravity = 0.7;
+const lavaHeight = 70;
+const trampolineBoost = -22;
+
+const player = {
+x:100,
+y:100,
+w:48,
+h:62,
+dx:0,
+dy:0,
+speed:6,
+jump:-15,
+grounded:false,
+jumpCount:0,
+maxJumps:2,
+facing:1
+};
+
+function applyMobileTuning(){
+const mobile = window.innerWidth < 768;
+player.w = mobile ? 40 : 48;
+player.h = mobile ? 54 : 62;
+player.speed = mobile ? 5 : 6;
+player.jump = mobile ? -14 : -15;
+}
+applyMobileTuning();
+
+const keys = {};
+const bullets = [];
+const confetti = [];
+const confettiColors = ["#ff4d4d","#ffd93d","#6bcB77","#4d96ff","#ff66c4","#ffffff"];
+
+let walkCycle = 0;
+let shootPressed = false;
+
+function bindHoldButton(id, code, onPress, onRelease){
+const el = document.getElementById(id);
+if(!el) return;
+
+const press = (e)=>{
+e.preventDefault();
+keys[code] = true;
+if(onPress) onPress(e);
+};
+
+const release = (e)=>{
+e.preventDefault();
+keys[code] = false;
+if(onRelease) onRelease(e);
+};
+
+el.addEventListener("pointerdown", press);
+el.addEventListener("pointerup", release);
+el.addEventListener("pointercancel", release);
+el.addEventListener("pointerleave", release);
+
+el.addEventListener("touchstart", press, {passive:false});
+el.addEventListener("touchend", release, {passive:false});
+el.addEventListener("touchcancel", release, {passive:false});
+}
+
+function createLevels(){
+return [
+{
+platforms: [
+{x:0,y:worldHeight-65,w:worldWidth,h:65,type:"normal"},
+{x:worldWidth*0.18,y:worldHeight*0.74,w:worldWidth*0.17,h:20,type:"normal"},
+{x:worldWidth*0.43,y:worldHeight*0.58,w:worldWidth*0.16,h:20,type:"normal"},
+{x:worldWidth*0.67,y:worldHeight*0.42,w:worldWidth*0.20,h:20,type:"normal"}
+],
+coins: [
+{x:worldWidth*0.26,y:worldHeight*0.69,taken:false},
+{x:worldWidth*0.51,y:worldHeight*0.53,taken:false},
+{x:worldWidth*0.76,y:worldHeight*0.37,taken:false}
+],
+enemies: [
+{x:worldWidth*0.21,y:worldHeight*0.70,w:34,h:34,dx:2,minX:worldWidth*0.18,maxX:worldWidth*0.31,dy:0},
+{x:worldWidth*0.47,y:worldHeight*0.54,w:34,h:34,dx:1.7,minX:worldWidth*0.43,maxX:worldWidth*0.56,dy:0},
+{x:worldWidth*0.72,y:worldHeight*0.38,w:34,h:34,dx:2.3,minX:worldWidth*0.67,maxX:worldWidth*0.83,dy:0}
+],
+lava:false
+},
+{
+platforms: [
+{x:worldWidth*0.08,y:worldHeight*0.84,w:worldWidth*0.13,h:20,type:"normal"},
+{x:worldWidth*0.27,y:worldHeight*0.70,w:worldWidth*0.12,h:20,type:"normal"},
+{x:worldWidth*0.44,y:worldHeight*0.56,w:worldWidth*0.13,h:20,type:"normal"},
+{x:worldWidth*0.64,y:worldHeight*0.42,w:worldWidth*0.13,h:20,type:"normal"},
+{x:worldWidth*0.83,y:worldHeight*0.29,w:worldWidth*0.10,h:20,type:"normal"}
+],
+coins: [
+{x:worldWidth*0.13,y:worldHeight*0.79,taken:false},
+{x:worldWidth*0.325,y:worldHeight*0.65,taken:false},
+{x:worldWidth*0.50,y:worldHeight*0.51,taken:false},
+{x:worldWidth*0.70,y:worldHeight*0.37,taken:false},
+{x:worldWidth*0.88,y:worldHeight*0.24,taken:false}
+],
+enemies: [
+{x:worldWidth*0.29,y:worldHeight*0.66,w:34,h:34,dx:1.9,minX:worldWidth*0.27,maxX:worldWidth*0.37,dy:0},
+{x:worldWidth*0.66,y:worldHeight*0.38,w:34,h:34,dx:2.1,minX:worldWidth*0.64,maxX:worldWidth*0.74,dy:0}
+],
+lava:true
+},
+{
+platforms: [
+{x:0,y:worldHeight-65,w:worldWidth,h:65,type:"normal"},
+{x:worldWidth*0.12,y:worldHeight*0.78,w:worldWidth*0.16,h:22,type:"trampoline"},
+{x:worldWidth*0.34,y:worldHeight*0.63,w:worldWidth*0.16,h:22,type:"normal"},
+{x:worldWidth*0.54,y:worldHeight*0.49,w:worldWidth*0.16,h:22,type:"trampoline"},
+{x:worldWidth*0.76,y:worldHeight*0.34,w:worldWidth*0.14,h:22,type:"normal"}
+],
+coins: [
+{x:worldWidth*0.20,y:worldHeight*0.72,taken:false},
+{x:worldWidth*0.42,y:worldHeight*0.57,taken:false},
+{x:worldWidth*0.62,y:worldHeight*0.43,taken:false},
+{x:worldWidth*0.82,y:worldHeight*0.28,taken:false}
+],
+enemies: [
+{x:worldWidth*0.15,y:worldHeight*0.74,w:34,h:34,dx:1.8,minX:worldWidth*0.12,maxX:worldWidth*0.25,dy:0},
+{x:worldWidth*0.58,y:worldHeight*0.45,w:34,h:34,dx:1.9,minX:worldWidth*0.54,maxX:worldWidth*0.67,dy:0},
+{x:worldWidth*0.79,y:worldHeight*0.30,w:34,h:34,dx:1.7,minX:worldWidth*0.76,maxX:worldWidth*0.87,dy:0}
+],
+lava:false
+}
+];
+}
+
+let levels = createLevels();
+let currentLevel = 0;
+let platforms = [];
+let coins = [];
+let enemies = [];
+
+let score = 0;
+let levelComplete = false;
+let gameFinished = false;
+let winTimer = 0;
+
+document.addEventListener("keydown", e=>{
+keys[e.code] = true;
+
+if(e.code === "Enter" && !shootPressed && !levelComplete && !gameFinished){
+shootPressed = true;
+shootStraight();
+}
+
+if(e.code === "Space"){
+e.preventDefault();
+}
+});
+
+document.addEventListener("keyup", e=>{
+keys[e.code] = false;
+
+if(e.code === "Enter"){
+shootPressed = false;
+}
+});
+
+window.addEventListener("resize", ()=>{
+const prevLevel = currentLevel;
+const prevFinished = gameFinished;
+resizeCanvas();
+applyMobileTuning();
+levels = createLevels();
+currentLevel = prevLevel;
+gameFinished = prevFinished;
+cloneLevelData(currentLevel);
+});
+
+function cloneLevelData(levelIndex){
+platforms = levels[levelIndex].platforms.map(p=>({
+...p,
+squash:0
+}));
+coins = levels[levelIndex].coins.map(c=>({...c}));
+enemies = levels[levelIndex].enemies.map(enemy=>({...enemy}));
+score = 0;
+bullets.length = 0;
+player.x = worldWidth * 0.08;
+player.y = worldHeight * 0.18;
+player.dx = 0;
+player.dy = 0;
+player.grounded = false;
+player.jumpCount = 0;
+player.facing = 1;
+walkCycle = 0;
+shootPressed = false;
+keys["KeyA"] = false;
+keys["KeyD"] = false;
+keys["Space"] = false;
+keys["Enter"] = false;
+}
+
+function loadLevel(levelIndex){
+currentLevel = levelIndex;
+levelComplete = false;
+winTimer = 0;
+confetti.length = 0;
+cloneLevelData(levelIndex);
+}
+
+function restartCurrentLevel(){
+cloneLevelData(currentLevel);
+}
+
+function shootStraight(){
+const gunX = player.x + player.w / 2 + player.facing * 20;
+const gunY = player.y + 34;
+const speed = 12;
+
+bullets.push({
+x:gunX,
+y:gunY,
+r:6,
+dx:speed * player.facing,
+dy:0
+});
+}
+
+function updateBullets(){
+for(let i = bullets.length - 1; i >= 0; i--){
+const b = bullets[i];
+b.x += b.dx;
+b.y += b.dy;
+
+if(
+b.x < -20 ||
+b.x > worldWidth + 20 ||
+b.y < -20 ||
+b.y > worldHeight + 20
+){
+bullets.splice(i,1);
+continue;
+}
+
+for(let j = enemies.length - 1; j >= 0; j--){
+const enemy = enemies[j];
+
+if(
+b.x + b.r > enemy.x &&
+b.x - b.r < enemy.x + enemy.w &&
+b.y + b.r > enemy.y &&
+b.y - b.r < enemy.y + enemy.h
+){
+bullets.splice(i,1);
+enemies.splice(j,1);
+break;
+}
+}
+}
+}
+
+function drawBullets(){
+bullets.forEach(b=>{
+ctx.fillStyle = "#f5c542";
+ctx.fillRect(b.x - 8, b.y - 3, 16, 6);
+ctx.fillStyle = "#1f1f1f";
+ctx.fillRect(b.x + (b.dx > 0 ? 6 : -10), b.y - 2, 4, 4);
+});
+}
+
+function spawnConfettiBurst(){
+for(let i = 0; i < 180; i++){
+confetti.push({
+x: worldWidth / 2,
+y: worldHeight * 0.15,
+w: 6 + Math.random() * 7,
+h: 8 + Math.random() * 10,
+dx: (Math.random() - 0.5) * 12,
+dy: Math.random() * -11 - 4,
+gravity: 0.20 + Math.random() * 0.10,
+rotation: Math.random() * Math.PI * 2,
+spin: (Math.random() - 0.5) * 0.25,
+color: confettiColors[Math.floor(Math.random() * confettiColors.length)]
+});
+}
+}
+
+function updateConfetti(){
+for(let i = confetti.length - 1; i >= 0; i--){
+const p = confetti[i];
+p.x += p.dx;
+p.y += p.dy;
+p.dy += p.gravity;
+p.rotation += p.spin;
+
+if(p.y > worldHeight + 40){
+confetti.splice(i,1);
+}
+}
+}
+
+function drawConfetti(){
+confetti.forEach(p=>{
+ctx.save();
+ctx.translate(p.x, p.y);
+ctx.rotate(p.rotation);
+ctx.fillStyle = p.color;
+ctx.fillRect(-p.w/2, -p.h/2, p.w, p.h);
+ctx.restore();
+});
+}
+
+function updateEnemies(){
+enemies.forEach(enemy=>{
+enemy.x += enemy.dx;
+
+if(enemy.x <= enemy.minX || enemy.x + enemy.w >= enemy.maxX){
+enemy.dx *= -1;
+}
+
+enemy.dy += gravity;
+enemy.y += enemy.dy;
+
+platforms.forEach(p=>{
+if(
+enemy.x < p.x + p.w &&
+enemy.x + enemy.w > p.x &&
+enemy.y < p.y + p.h &&
+enemy.y + enemy.h > p.y
+){
+if(enemy.dy >= 0 && enemy.y + enemy.h - enemy.dy <= p.y + 12){
+enemy.y = p.y - enemy.h;
+if(p.type === "trampoline"){
+enemy.dy = trampolineBoost * 0.82;
+p.squash = 8;
+} else {
+enemy.dy = 0;
+}
+}
+}
+});
+});
+}
+
+function drawEnemies(){
+if(levelComplete || gameFinished) return;
+
+enemies.forEach(enemy=>{
+ctx.fillStyle = "#4f772d";
+ctx.fillRect(enemy.x, enemy.y, enemy.w, enemy.h);
+
+ctx.fillStyle = "#000";
+ctx.fillRect(enemy.x + 6, enemy.y + 9, 5, 5);
+ctx.fillRect(enemy.x + 22, enemy.y + 9, 5, 5);
+
+ctx.fillStyle = "#35561d";
+ctx.fillRect(enemy.x + 8, enemy.y + enemy.h, 5, 8);
+ctx.fillRect(enemy.x + 21, enemy.y + enemy.h, 5, 8);
+});
+}
+
+function handleEnemyCollision(){
+for(let i = enemies.length - 1; i >= 0; i--){
+const enemy = enemies[i];
+
+const collide =
+player.x < enemy.x + enemy.w &&
+player.x + player.w > enemy.x &&
+player.y < enemy.y + enemy.h &&
+player.y + player.h > enemy.y;
+
+if(collide){
+restartCurrentLevel();
+return;
+}
+}
+}
+
+function checkLavaCollision(){
+if(!levels[currentLevel].lava) return false;
+return player.y + player.h >= worldHeight - lavaHeight;
+}
+
+function checkCoinWin(){
+if(!levelComplete && score === coins.length){
+levelComplete = true;
+winTimer = 180;
+spawnConfettiBurst();
+}
+}
+
+function nextLevel(){
+if(currentLevel < levels.length - 1){
+loadLevel(currentLevel + 1);
+} else {
+gameFinished = true;
+spawnConfettiBurst();
+}
+}
+
+function handleJump(){
+if(keys["Space"] && !keys.__jumpLock){
+if(player.jumpCount < player.maxJumps){
+player.dy = player.jump;
+player.jumpCount++;
+player.grounded = false;
+}
+keys.__jumpLock = true;
+}
+
+if(!keys["Space"]){
+keys.__jumpLock = false;
+}
+}
+
+function update(){
+
+platforms.forEach(p=>{
+if(p.type === "trampoline" && p.squash > 0){
+p.squash *= 0.72;
+if(p.squash < 0.2) p.squash = 0;
+}
+});
+
+if(gameFinished){
+updateConfetti();
+return;
+}
+
+if(levelComplete){
+updateConfetti();
+winTimer--;
+
+if(winTimer <= 0 && confetti.length === 0){
+nextLevel();
+}
+return;
+}
+
+player.dx = 0;
+
+if(keys["KeyA"]){
+player.dx = -player.speed;
+player.facing = -1;
+}
+if(keys["KeyD"]){
+player.dx = player.speed;
+player.facing = 1;
+}
+
+player.x += player.dx;
+
+if(Math.abs(player.dx) > 0){
+walkCycle += 0.22;
+} else {
+walkCycle = 0;
+}
+
+handleJump();
+
+player.dy += gravity;
+player.y += player.dy;
+
+player.grounded = false;
+
+platforms.forEach(p=>{
+if(
+player.x < p.x + p.w &&
+player.x + player.w > p.x &&
+player.y < p.y + p.h &&
+player.y + player.h > p.y
+){
+if(player.dy >= 0 && player.y + player.h - player.dy <= p.y + 12){
+player.y = p.y - player.h;
+player.grounded = true;
+player.jumpCount = 0;
+
+if(p.type === "trampoline"){
+player.dy = trampolineBoost;
+p.squash = 10;
+} else {
+player.dy = 0;
+}
+}
+}
+});
+
+coins.forEach(c=>{
+if(!c.taken){
+const distX = player.x + player.w/2 - c.x;
+const distY = player.y + player.h/2 - c.y;
+const dist = Math.sqrt(distX*distX + distY*distY);
+
+if(dist < 32){
+c.taken = true;
+score++;
+}
+}
+});
+
+updateEnemies();
+updateBullets();
+handleEnemyCollision();
+checkCoinWin();
+
+if(checkLavaCollision()){
+restartCurrentLevel();
+}
+
+if(player.y > worldHeight + 100){
+restartCurrentLevel();
+}
+}
+
+function drawRoomBackground(){
+ctx.fillStyle = "#d8c3aa";
+ctx.fillRect(0,0,worldWidth,worldHeight);
+
+ctx.fillStyle = "#c89f73";
+ctx.fillRect(0,worldHeight - 105,worldWidth,105);
+
+ctx.fillStyle = "#ad7f56";
+ctx.fillRect(0,worldHeight - 112,worldWidth,10);
+
+ctx.fillStyle = "#f0e2c8";
+ctx.fillRect(worldWidth * 0.70,worldHeight * 0.12,worldWidth * 0.16,worldHeight * 0.18);
+ctx.fillStyle = "#9dd2f0";
+ctx.fillRect(worldWidth * 0.714,worldHeight * 0.145,worldWidth * 0.135,worldHeight * 0.135);
+ctx.strokeStyle = "#7f5539";
+ctx.lineWidth = 7;
+ctx.strokeRect(worldWidth * 0.70,worldHeight * 0.12,worldWidth * 0.16,worldHeight * 0.18);
+ctx.beginPath();
+ctx.moveTo(worldWidth * 0.78,worldHeight * 0.12);
+ctx.lineTo(worldWidth * 0.78,worldHeight * 0.30);
+ctx.moveTo(worldWidth * 0.70,worldHeight * 0.21);
+ctx.lineTo(worldWidth * 0.86,worldHeight * 0.21);
+ctx.stroke();
+
+ctx.fillStyle = "#8a5a3a";
+ctx.fillRect(worldWidth * 0.05,worldHeight * 0.21,worldWidth * 0.11,worldHeight * 0.45);
+ctx.fillRect(worldWidth * 0.153,worldHeight * 0.21,12,worldHeight * 0.45);
+ctx.fillRect(worldWidth * 0.05,worldHeight * 0.34,worldWidth * 0.115,9);
+ctx.fillRect(worldWidth * 0.05,worldHeight * 0.49,worldWidth * 0.115,9);
+
+ctx.fillStyle = "#ab7b52";
+ctx.fillRect(worldWidth * 0.068,worldHeight * 0.245,34,58);
+ctx.fillRect(worldWidth * 0.104,worldHeight * 0.38,34,58);
+ctx.fillRect(worldWidth * 0.079,worldHeight * 0.525,45,78);
+
+ctx.fillStyle = "#8b5e34";
+ctx.fillRect(worldWidth * 0.31,worldHeight * 0.16,170,16);
+ctx.fillRect(worldWidth * 0.47,worldHeight * 0.26,140,16);
+ctx.fillRect(worldWidth * 0.59,worldHeight * 0.17,120,16);
+
+ctx.fillStyle = "#6f4a2d";
+ctx.fillRect(worldWidth * 0.33,worldHeight * 0.125,22,30);
+ctx.fillRect(worldWidth * 0.355,worldHeight * 0.113,24,40);
+ctx.fillRect(worldWidth * 0.385,worldHeight * 0.132,20,24);
+
+ctx.fillStyle = "#7f5539";
+ctx.fillRect(worldWidth * 0.21,worldHeight * 0.16,110,80);
+ctx.fillRect(worldWidth * 0.22,worldHeight * 0.46,130,90);
+ctx.strokeStyle = "#efe0c8";
+ctx.lineWidth = 5;
+ctx.strokeRect(worldWidth * 0.22,worldHeight * 0.18,80,50);
+ctx.strokeRect(worldWidth * 0.23,worldHeight * 0.48,100,60);
+
+ctx.fillStyle = "rgba(255,255,255,0.15)";
+for(let i = 0; i < worldWidth; i += 82){
+ctx.fillRect(i,0,26,worldHeight - 112);
+}
+}
+
+function drawSpring(x, y1, y2, width){
+ctx.strokeStyle = "#d7dee7";
+ctx.lineWidth = 3;
+ctx.beginPath();
+
+const segments = 6;
+const step = (y2 - y1) / segments;
+
+ctx.moveTo(x, y1);
+
+for(let i = 1; i < segments; i++){
+const dir = i % 2 === 0 ? -1 : 1;
+ctx.lineTo(x + dir * width / 2, y1 + step * i);
+}
+
+ctx.lineTo(x, y2);
+ctx.stroke();
+}
+
+function drawPlatform(p){
+if(p.type === "trampoline"){
+const squash = p.squash || 0;
+const topY = p.y + squash * 0.45;
+const topH = Math.max(10, p.h - squash * 0.35);
+const legH = 26;
+const springTop = topY + topH;
+const springBottom = p.y + p.h + 18;
+
+ctx.save();
+
+ctx.strokeStyle = "#4b3527";
+ctx.lineWidth = 5;
+ctx.beginPath();
+ctx.moveTo(p.x + 16, p.y + p.h + legH);
+ctx.lineTo(p.x + 28, p.y + p.h + 4);
+ctx.moveTo(p.x + p.w - 16, p.y + p.h + legH);
+ctx.lineTo(p.x + p.w - 28, p.y + p.h + 4);
+ctx.stroke();
+
+ctx.fillStyle = "#5d4037";
+ctx.fillRect(p.x + 12, p.y + p.h + 16, p.w - 24, 6);
+
+ctx.fillStyle = "#6d4c41";
+ctx.fillRect(p.x + 10, p.y + 6, 8, p.h + 14);
+ctx.fillRect(p.x + p.w - 18, p.y + 6, 8, p.h + 14);
+
+drawSpring(p.x + 24, springTop, springBottom, 12);
+drawSpring(p.x + p.w - 24, springTop, springBottom, 12);
+
+ctx.fillStyle = "#1f2937";
+ctx.fillRect(p.x, topY, p.w, topH);
+
+ctx.fillStyle = "#59c3ff";
+ctx.fillRect(p.x + 8, topY + 4, p.w - 16, topH - 8);
+
+ctx.fillStyle = "rgba(255,255,255,0.35)";
+ctx.fillRect(p.x + 12, topY + 6, p.w - 24, 4);
+
+ctx.strokeStyle = "rgba(255,255,255,0.28)";
+ctx.lineWidth = 1.5;
+for(let i = p.x + 18; i < p.x + p.w - 12; i += 18){
+ctx.beginPath();
+ctx.moveTo(i, topY + 5);
+ctx.lineTo(i + 8, topY + topH - 5);
+ctx.stroke();
+}
+
+ctx.fillStyle = "#111827";
+ctx.fillRect(p.x + 6, topY + topH - 5, p.w - 12, 5);
+
+ctx.restore();
+return;
+}
+
+ctx.fillStyle = "#73482d";
+ctx.fillRect(p.x,p.y,p.w,p.h);
+ctx.fillStyle = "#996845";
+ctx.fillRect(p.x,p.y,p.w,6);
+ctx.fillStyle = "#583620";
+ctx.fillRect(p.x,p.y+p.h-4,p.w,4);
+
+for(let i = p.x + 18; i < p.x + p.w - 10; i += 55){
+ctx.fillStyle = "#4d2f1d";
+ctx.fillRect(i,p.y+7,4,8);
+}
+}
+
+function drawLava(){
+if(!levels[currentLevel].lava) return;
+
+ctx.fillStyle = "#ff5a1f";
+ctx.fillRect(0, worldHeight - lavaHeight, worldWidth, lavaHeight);
+
+ctx.fillStyle = "#ffb347";
+for(let i = 0; i < worldWidth; i += 44){
+ctx.beginPath();
+ctx.arc(i + 20, worldHeight - lavaHeight + 12, 15, Math.PI, 0);
+ctx.fill();
+}
+}
+
+function drawCoins(){
+coins.forEach(c=>{
+if(!c.taken){
+ctx.beginPath();
+ctx.arc(c.x,c.y,12,0,Math.PI*2);
+ctx.fillStyle = "gold";
+ctx.fill();
+ctx.strokeStyle = "#c99700";
+ctx.lineWidth = 2;
+ctx.stroke();
+}
+});
+}
+
+function drawGun(){
+if(levelComplete || gameFinished) return;
+
+const gunX = player.x + player.w / 2 + player.facing * 10;
+const gunY = player.y + 34;
+
+ctx.save();
+ctx.translate(gunX, gunY);
+ctx.scale(player.facing, 1);
+
+ctx.fillStyle = "#2d2d2d";
+ctx.fillRect(0,-5,30,10);
+
+ctx.fillStyle = "#111";
+ctx.fillRect(22,-3,14,6);
+
+ctx.fillStyle = "#5c3b25";
+ctx.fillRect(6,5,10,16);
+
+ctx.restore();
+}
+
+function drawPlayer(){
+if(levelComplete || gameFinished) return;
+
+const moving = Math.abs(player.dx) > 0;
+const legSwing = moving ? Math.sin(walkCycle) * 14 : 0;
+const armSwing = moving ? Math.sin(walkCycle) * 10 : 0;
+const bodyX = player.x + player.w / 2;
+const bodyY = player.y + 18;
+
+ctx.save();
+ctx.lineWidth = 4;
+ctx.lineCap = "round";
+ctx.strokeStyle = "#2b2118";
+
+ctx.beginPath();
+ctx.fillStyle = "#ffd7b5";
+ctx.arc(bodyX, player.y + 12, 10, 0, Math.PI * 2);
+ctx.fill();
+ctx.stroke();
+
+ctx.fillStyle = "#5d4037";
+ctx.fillRect(bodyX - 10, player.y + 2, 20, 6);
+
+ctx.beginPath();
+ctx.moveTo(bodyX, bodyY + 4);
+ctx.lineTo(bodyX, bodyY + 28);
+ctx.stroke();
+
+ctx.fillStyle = "#1565c0";
+ctx.fillRect(bodyX - 8, bodyY + 6, 16, 18);
+
+ctx.beginPath();
+ctx.moveTo(bodyX, bodyY + 12);
+ctx.lineTo(bodyX - 14, bodyY + 18 + armSwing * 0.2);
+ctx.moveTo(bodyX, bodyY + 12);
+ctx.lineTo(bodyX + 16, bodyY + 16 - armSwing * 0.2);
+ctx.stroke();
+
+ctx.beginPath();
+ctx.moveTo(bodyX, bodyY + 28);
+ctx.lineTo(bodyX - 10, bodyY + 48 + legSwing * 0.35);
+ctx.moveTo(bodyX, bodyY + 28);
+ctx.lineTo(bodyX + 10, bodyY + 48 - legSwing * 0.35);
+ctx.stroke();
+
+ctx.restore();
+}
+
+function drawUI(){
+const mobile = worldWidth < 768;
+
+ctx.fillStyle = "#2d1e12";
+ctx.font = mobile ? "20px Arial" : "30px Arial";
+ctx.fillText("Coins: " + score, 16, mobile ? 28 : 42);
+
+ctx.font = mobile ? "18px Arial" : "26px Arial";
+ctx.fillText("Level: " + (currentLevel + 1), 16, mobile ? 54 : 78);
+
+ctx.font = mobile ? "14px Arial" : "20px Arial";
+if(mobile){
+ctx.fillText("Touch: ◀ ▶ jump shoot", 16, 78);
+} else {
+ctx.fillText("A/D - движение, Space - двойной прыжок, Enter - выстрел",26,112);
+}
+
+if(currentLevel === 2 && !gameFinished){
+ctx.font = mobile ? "13px Arial" : "20px Arial";
+ctx.fillText(
+mobile ? "Батуты подбрасывают всех" : "Собери все монеты, батуты подбрасывают тебя и монстров",
+16,
+mobile ? 100 : 146
+);
+}
+
+if(gameFinished){
+ctx.fillStyle = "#3a2515";
+ctx.font = mobile ? "bold 28px Arial" : "bold 54px Arial";
+ctx.fillText("ИГРА ПРОЙДЕНА!", worldWidth * (mobile ? 0.14 : 0.37), worldHeight * 0.18);
+}
+}
+
+function draw(){
+ctx.clearRect(0,0,worldWidth,worldHeight);
+
+drawRoomBackground();
+
+if(levels[currentLevel].lava){
+drawLava();
+}
+
+platforms.forEach(drawPlatform);
+drawCoins();
+drawEnemies();
+drawPlayer();
+drawGun();
+drawBullets();
+drawConfetti();
+drawUI();
+}
+
+function loop(){
+update();
+draw();
+requestAnimationFrame(loop);
+}
+
+bindHoldButton("btnLeft", "KeyA");
+bindHoldButton("btnRight", "KeyD");
+bindHoldButton("btnJump", "Space");
+bindHoldButton(
+"btnShoot",
+"Enter",
+()=>{
+if(!shootPressed && !levelComplete && !gameFinished){
+shootPressed = true;
+shootStraight();
+}
+},
+()=>{
+shootPressed = false;
+}
+);
+
+loadLevel(0);
+loop();
+</script>
+
+</body>
+</html>
